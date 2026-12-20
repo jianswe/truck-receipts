@@ -159,6 +159,14 @@ $("rows").onclick = async e => {
   if (del && confirm("Delete this receipt?")) { await sb.from("receipts").delete().eq("id", del); load(); }
 };
 
+// ---------- Duplicate check ----------
+const norm = v => String(v ?? "").trim().toLowerCase();
+function findDup(row, ignoreId) {
+  if (row.total == null || !row.receipt_date) return null;
+  return receipts.find(r => r.id !== ignoreId && r.receipt_date === row.receipt_date &&
+    Number(r.total) === Number(row.total) && norm(r.merchant) === norm(row.merchant)) || null;
+}
+
 // ---------- Form ----------
 function openForm(r = {}, editing = false) {
   editId = editing ? r.id : null;
@@ -174,6 +182,8 @@ $("save").onclick = async () => {
   const num = id => $(id).value === "" ? null : Number($(id).value);
   const row = { receipt_date: $("f_date").value || null, merchant: $("f_merchant").value.trim(), category: $("f_cat").value,
     total: num("f_total"), tax: num("f_tax"), gallons: num("f_gal"), notes: $("f_notes").value.trim() };
+  const dup = findDup(row, editId);
+  if (dup && !confirm("You already have a receipt from " + (dup.merchant || "this merchant") + " on " + dup.receipt_date + " for " + money(dup.total) + ".\n\nSave it again anyway?")) return;
   const { error } = editId ? await sb.from("receipts").update(row).eq("id", editId) : await sb.from("receipts").insert(row);
   if (error) return note("smsg", "Couldn't save: " + error.message, true);
   show("form", false); note("smsg", "Saved."); load();
@@ -193,7 +203,11 @@ $("file").onchange = async () => {
     if (!res.ok) note("smsg", out.error || "Something went wrong.", true);
     else {
       if (out.remaining != null) $("left").textContent = out.remaining + " scans left this month.";
-      if (out.receipt) { note("smsg", "Check the details, then save."); openForm({ ...out.receipt, receipt_date: out.receipt.receipt_date }); }
+      if (out.receipt) {
+        const d = findDup(out.receipt, null);
+        note("smsg", d ? "Heads up: this looks like a receipt you already saved (" + (d.merchant || "same merchant") + ", " + d.receipt_date + ", " + money(d.total) + "). Tap Cancel if it's the same one." : "Check the details, then save.", !!d);
+        openForm(out.receipt);
+      }
       else note("smsg", out.error, true);
     }
   } catch (e) { note("smsg", "Couldn't read that photo. Try again or add it by hand.", true); }
