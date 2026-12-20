@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Truck Receipts</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{--ink:#1b2126;--mute:#5d6770;--line:#d5d9d6;--bg:#eef0ec;--card:#fafaf8;--blue:#1f5f7a;--road:#f2b705;--bad:#b3261e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif}
+h1,h2{font-family:"Barlow Condensed",Impact,sans-serif;margin:0;letter-spacing:.2px}
+h1{font-size:30px}h2{font-size:22px}
+header{background:var(--ink);color:#fff;padding:14px 18px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+header .rd{height:4px;background:repeating-linear-gradient(90deg,var(--road) 0 28px,transparent 28px 48px)}
+main{max-width:920px;margin:0 auto;padding:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:16px;margin-bottom:16px}
+button,.btn{font:inherit;font-weight:600;border:0;border-radius:6px;padding:12px 18px;cursor:pointer;background:var(--blue);color:#fff}
+button.scan{background:var(--road);color:var(--ink);font-size:18px;width:100%;padding:18px}
+button.ghost{background:transparent;color:var(--blue);border:1px solid var(--line)}
+button.danger{background:transparent;color:var(--bad);padding:6px 8px}
+button:disabled{opacity:.5}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+label{display:block;font-size:14px;color:var(--mute);margin:10px 0 4px}
+input,select{font:inherit;width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:0 12px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.row>*{flex:1;min-width:130px}
+.msg{padding:10px 12px;border-radius:6px;margin:10px 0;background:#e3edf2}.msg.err{background:#f6dcda;color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:9px 8px;text-align:left;border-bottom:1px solid var(--line)}
+th{font-weight:600;color:var(--mute);font-size:14px}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.wrap{overflow-x:auto}.tot{font-family:"Barlow Condensed",sans-serif;font-size:34px;font-weight:700}
+.hide{display:none}.small{font-size:14px;color:var(--mute)}
+@media(max-width:560px){.grid{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:no-preference){button{transition:filter .15s}button:hover{filter:brightness(1.08)}}
+</style>
+</head>
+<body>
+<header><h1>Truck Receipts</h1><div><span id="who" class="small" style="color:#cfd6da"></span> <button id="out" class="ghost hide" style="color:#fff;border-color:#59636b;padding:8px 12px">Sign out</button></div></header>
+<div class="rd"></div>
+<main>
+
+<section id="auth" class="card hide" style="max-width:420px;margin:30px auto">
+  <h2>Track your truck expenses</h2>
+  <p class="small">Snap a receipt, check it, and download it as Excel.</p>
+  <label for="em">Email</label><input id="em" type="email" autocomplete="email">
+  <label for="pw">Password (at least 8 characters)</label><input id="pw" type="password" autocomplete="current-password">
+  <div id="amsg"></div>
+  <div class="row" style="margin-top:14px"><button id="login">Sign in</button><button id="signup" class="ghost">Create account</button></div>
+</section>
+
+<section id="app" class="hide">
+  <div class="card">
+    <button class="scan" id="scanBtn">Scan a receipt</button>
+    <input id="file" type="file" accept="image/*" class="hide">
+    <div id="smsg"></div>
+    <p class="small" style="margin:8px 0 0"><span id="left">&nbsp;</span> <a href="#" id="manual">Add one by hand</a></p>
+  </div>
+
+  <div class="card hide" id="form">
+    <h2 id="ftitle">Check this receipt</h2>
+    <div class="grid">
+      <div><label for="f_date">Date</label><input id="f_date" type="date"></div>
+      <div><label for="f_merchant">Merchant</label><input id="f_merchant"></div>
+      <div><label for="f_cat">Category</label><select id="f_cat"></select></div>
+      <div><label for="f_total">Total ($)</label><input id="f_total" type="number" step="0.01" inputmode="decimal"></div>
+      <div><label for="f_tax">Tax ($)</label><input id="f_tax" type="number" step="0.01" inputmode="decimal"></div>
+      <div><label for="f_gal">Gallons (fuel)</label><input id="f_gal" type="number" step="0.001" inputmode="decimal"></div>
+    </div>
+    <label for="f_notes">Notes</label><input id="f_notes">
+    <div class="row" style="margin-top:14px"><button id="save">Save receipt</button><button id="cancel" class="ghost">Cancel</button></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div><label for="mo">Month</label><select id="mo"></select></div>
+      <div><label for="cf">Category</label><select id="cf"></select></div>
+      <button id="dl">Download Excel</button>
+    </div>
+    <div class="tot" id="sum" style="margin-top:14px"></div>
+    <div class="small" id="cnt"></div>
+    <div class="wrap" style="margin-top:8px"><table>
+      <thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th class="n">Tax</th><th class="n">Total</th><th></th></tr></thead>
+      <tbody id="rows"></tbody></table></div>
+    <p id="empty" class="small hide">No receipts here yet. Tap “Scan a receipt” to add your first.</p>
+  </div>
+</section>
+</main>
+
+<script>
+// ====== PASTE YOUR SUPABASE VALUES HERE (Project Settings > API) ======
+const SUPABASE_URL = "https://iwxxaullgkkqcjbpdbtu.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_ajEd8CHa3_XA39Nq9IrVtA_STx41uDi";
+// ======================================================================
+const CATS = ["Fuel","Maintenance & Repairs","Tires","Tolls","Parking","Insurance","Supplies","Meals","Lodging","Other"];
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+let session = null, receipts = [], editId = null;
+const money = n => n == null ? "" : "$" + Number(n).toFixed(2);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const show = (id, on) => $(id).classList.toggle("hide", !on);
+const note = (id, text, err) => { $(id).innerHTML = text ? `<div class="msg ${err ? "err" : ""}">${esc(text)}</div>` : ""; };
+
+$("f_cat").innerHTML = CATS.map(c => `<option>${c}</option>`).join("");
+
+// ---------- Sign in ----------
+async function authAction(kind) {
+  const email = $("em").value.trim(), password = $("pw").value;
+  if (!email || password.length < 8) return note("amsg", "Enter your email and a password of at least 8 characters.", true);
+  const { data, error } = kind === "up" ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password });
+  if (error) return note("amsg", error.message, true);
+  if (kind === "up" && !data.session) note("amsg", "Check your email and tap the confirmation link, then sign in.");
+}
+$("login").onclick = () => authAction("in");
+$("signup").onclick = () => authAction("up");
+$("out").onclick = () => sb.auth.signOut();
+
+sb.auth.onAuthStateChange((_e, s) => { session = s; render(); });
+sb.auth.getSession().then(({ data }) => { session = data.session; render(); });
+
+function render() {
+  show("auth", !session); show("app", !!session); show("out", !!session);
+  $("who").textContent = session ? session.user.email : "";
+  if (session) load();
+}
+
+// ---------- Data ----------
+async function load() {
+  const { data, error } = await sb.from("receipts").select("*").order("receipt_date", { ascending: false, nullsFirst: false });
+  if (error) return note("smsg", "Couldn't load your receipts: " + error.message, true);
+  receipts = data; buildFilters(); draw();
+}
+function monthOf(r) { return (r.receipt_date || r.created_at || "").slice(0, 7); }
+function buildFilters() {
+  const keep = $("mo").value, keepC = $("cf").value;
+  const months = [...new Set(receipts.map(monthOf).filter(Boolean))].sort().reverse();
+  $("mo").innerHTML = `<option value="">All months</option>` + months.map(m => `<option>${m}</option>`).join("");
+  $("cf").innerHTML = `<option value="">All categories</option>` + CATS.map(c => `<option>${c}</option>`).join("");
+  $("mo").value = months.includes(keep) ? keep : (months[0] || ""); $("cf").value = keepC;
+}
+function filtered() { return receipts.filter(r => (!$("mo").value || monthOf(r) === $("mo").value) && (!$("cf").value || r.category === $("cf").value)); }
+function draw() {
+  const list = filtered();
+  $("rows").innerHTML = list.map(r => `<tr><td>${esc(r.receipt_date || "")}</td><td>${esc(r.merchant)}</td><td>${esc(r.category)}</td>
+    <td class="n">${money(r.tax)}</td><td class="n">${money(r.total)}</td>
+    <td style="white-space:nowrap"><button class="ghost" style="padding:6px 10px" data-e="${r.id}">Edit</button> <button class="danger" data-d="${r.id}">Delete</button></td></tr>`).join("");
+  $("sum").textContent = money(list.reduce((a, r) => a + (+r.total || 0), 0));
+  $("cnt").textContent = list.length + (list.length === 1 ? " receipt" : " receipts");
+  show("empty", list.length === 0);
+}
+$("mo").onchange = $("cf").onchange = draw;
+$("rows").onclick = async e => {
+  const ed = e.target.dataset.e, del = e.target.dataset.d;
+  if (ed) openForm(receipts.find(r => r.id === ed), true);
+  if (del && confirm("Delete this receipt?")) { await sb.from("receipts").delete().eq("id", del); load(); }
+};
+
+// ---------- Form ----------
+function openForm(r = {}, editing = false) {
+  editId = editing ? r.id : null;
+  $("ftitle").textContent = editing ? "Edit receipt" : "Check this receipt";
+  $("f_date").value = r.receipt_date || ""; $("f_merchant").value = r.merchant || "";
+  $("f_cat").value = CATS.includes(r.category) ? r.category : "Other";
+  $("f_total").value = r.total ?? ""; $("f_tax").value = r.tax ?? ""; $("f_gal").value = r.gallons ?? ""; $("f_notes").value = r.notes || "";
+  show("form", true); $("form").scrollIntoView({ behavior: "smooth" });
+}
+$("manual").onclick = e => { e.preventDefault(); openForm({ receipt_date: new Date().toISOString().slice(0, 10) }); };
+$("cancel").onclick = () => show("form", false);
+$("save").onclick = async () => {
+  const num = id => $(id).value === "" ? null : Number($(id).value);
+  const row = { receipt_date: $("f_date").value || null, merchant: $("f_merchant").value.trim(), category: $("f_cat").value,
+    total: num("f_total"), tax: num("f_tax"), gallons: num("f_gal"), notes: $("f_notes").value.trim() };
+  const { error } = editId ? await sb.from("receipts").update(row).eq("id", editId) : await sb.from("receipts").insert(row);
+  if (error) return note("smsg", "Couldn't save: " + error.message, true);
+  show("form", false); note("smsg", "Saved."); load();
+};
+
+// ---------- Scan ----------
+$("scanBtn").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const f = $("file").files[0]; if (!f) return;
+  $("scanBtn").disabled = true; note("smsg", "Reading your receipt…");
+  try {
+    const { b64, type } = await shrink(f);
+    const res = await fetch("/api/scan", { method: "POST",
+      headers: { "content-type": "application/json", Authorization: "Bearer " + session.access_token },
+      body: JSON.stringify({ image: b64, mediaType: type }) });
+    const out = await res.json();
+    if (!res.ok) note("smsg", out.error || "Something went wrong.", true);
+    else {
+      if (out.remaining != null) $("left").textContent = out.remaining + " scans left this month.";
+      if (out.receipt) { note("smsg", "Check the details, then save."); openForm({ ...out.receipt, receipt_date: out.receipt.receipt_date }); }
+      else note("smsg", out.error, true);
+    }
+  } catch (e) { note("smsg", "Couldn't read that photo. Try again or add it by hand.", true); }
+  $("scanBtn").disabled = false; $("file").value = "";
+};
+function shrink(file) { // resize big phone photos so uploads are fast
+  return new Promise((ok, no) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas"); c.width = img.width * s; c.height = img.height * s;
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      ok({ b64: c.toDataURL("image/jpeg", 0.85).split(",")[1], type: "image/jpeg" });
+    };
+    img.onerror = no; img.src = url;
+  });
+}
+
+// ---------- Excel ----------
+$("dl").onclick = () => {
+  const list = filtered().slice().sort((a, b) => (a.receipt_date || "").localeCompare(b.receipt_date || ""));
+  if (!list.length) return note("smsg", "Nothing to download for this selection.", true);
+  const rows = list.map(r => ({ Date: r.receipt_date || "", Merchant: r.merchant || "", Category: r.category || "",
+    Gallons: r.gallons ?? "", Tax: r.tax ?? "", Total: r.total ?? "", Notes: r.notes || "" }));
+  const by = {}; list.forEach(r => { const k = r.category || "Other"; by[k] = (by[k] || 0) + (+r.total || 0); });
+  const summary = Object.entries(by).map(([Category, Total]) => ({ Category, Total: Math.round(Total * 100) / 100 }));
+  summary.push({ Category: "All expenses", Total: Math.round(list.reduce((a, r) => a + (+r.total || 0), 0) * 100) / 100 });
+  const wb = XLSX.utils.book_new();
+  const ws1 = XLSX.utils.json_to_sheet(rows); ws1["!cols"] = [{wch:12},{wch:26},{wch:22},{wch:9},{wch:9},{wch:10},{wch:34}];
+  const ws2 = XLSX.utils.json_to_sheet(summary); ws2["!cols"] = [{wch:26},{wch:12}];
+  XLSX.utils.book_append_sheet(wb, ws1, "Receipts"); XLSX.utils.book_append_sheet(wb, ws2, "By category");
+  XLSX.writeFile(wb, "truck-expenses" + ($("mo").value ? "-" + $("mo").value : "") + ".xlsx");
+};
+</script>
+</body>
+</html>
