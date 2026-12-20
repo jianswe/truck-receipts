@@ -34,7 +34,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}
 th,td{padding:9px 8px;text-align:left;border-bottom:1px solid var(--line)}
 th{font-weight:600;color:var(--mute);font-size:14px}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .wrap{overflow-x:auto}.tot{font-family:"Barlow Condensed",sans-serif;font-size:34px;font-weight:700}
-.item{border:1px solid var(--line);border-radius:6px;padding:12px;margin:12px 0;background:#fff}.item.off{opacity:.55}.hide{display:none}.small{font-size:14px;color:var(--mute)}
+.item{border:1px solid var(--line);border-radius:6px;padding:12px;margin:12px 0;background:#fff}.item.off{opacity:.55}#viewer{position:fixed;inset:0;background:rgba(15,18,20,.93);z-index:50;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px}#viewer.hide{display:none}#viewer img{max-width:100%;max-height:calc(100vh - 90px);object-fit:contain;border-radius:4px;background:#fff}.hide{display:none}.small{font-size:14px;color:var(--mute)}
 @media(max-width:560px){.grid{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:no-preference){button{transition:filter .15s}button:hover{filter:brightness(1.08)}}
 </style>
@@ -72,6 +72,7 @@ th{font-weight:600;color:var(--mute);font-size:14px}td.n,th.n{text-align:right;f
       <div><label for="f_gal">Gallons (fuel)</label><input id="f_gal" type="number" step="0.001" inputmode="decimal"></div>
     </div>
     <label for="f_notes">Notes</label><input id="f_notes">
+    <label for="f_photo">Receipt photo (optional)</label><input id="f_photo" type="file" accept="image/*">
     <div class="row" style="margin-top:14px"><button id="save">Save receipt</button><button id="cancel" class="ghost">Cancel</button></div>
   </div>
 
@@ -99,6 +100,7 @@ th{font-weight:600;color:var(--mute);font-size:14px}td.n,th.n{text-align:right;f
 </section>
 </main>
 
+<div id="viewer" class="hide" role="dialog" aria-label="Receipt photo"><button id="vclose">Close</button><img id="vimg" alt="Receipt photo"></div>
 <script>
 // ====== PASTE YOUR SUPABASE VALUES HERE (Project Settings > API) ======
 const SUPABASE_URL = "https://iwxxaullgkkqcjbpdbtu.supabase.co";
@@ -155,17 +157,40 @@ function draw() {
   const list = filtered();
   $("rows").innerHTML = list.map(r => `<tr><td>${esc(r.receipt_date || "")}</td><td>${esc(r.merchant)}</td><td>${esc(r.category)}</td>
     <td class="n">${money(r.tax)}</td><td class="n">${money(r.total)}</td>
-    <td style="white-space:nowrap"><button class="ghost" style="padding:6px 10px" data-e="${r.id}">Edit</button> <button class="danger" data-d="${r.id}">Delete</button></td></tr>`).join("");
+    <td style="white-space:nowrap">${r.image_path ? `<button class="ghost" style="padding:6px 10px" data-p="${esc(r.image_path)}">Photo</button> ` : ""}<button class="ghost" style="padding:6px 10px" data-e="${r.id}">Edit</button> <button class="danger" data-d="${r.id}">Delete</button></td></tr>`).join("");
   $("sum").textContent = money(list.reduce((a, r) => a + (+r.total || 0), 0));
   $("cnt").textContent = list.length + (list.length === 1 ? " receipt" : " receipts");
   show("empty", list.length === 0);
 }
 $("mo").onchange = $("cf").onchange = draw;
 $("rows").onclick = async e => {
-  const ed = e.target.dataset.e, del = e.target.dataset.d;
+  const ed = e.target.dataset.e, del = e.target.dataset.d, ph = e.target.dataset.p;
+  if (ph) viewPhoto(ph);
   if (ed) openForm(receipts.find(r => r.id === ed), true);
-  if (del && confirm("Delete this receipt?")) { await sb.from("receipts").delete().eq("id", del); load(); }
+  if (del && confirm("Delete this receipt and its photo?")) {
+    const old = receipts.find(r => r.id === del);
+    await sb.from("receipts").delete().eq("id", del);
+    if (old && old.image_path) await sb.storage.from("receipts").remove([old.image_path]);
+    load();
+  }
 };
+
+// ---------- Photos ----------
+async function viewPhoto(path) {
+  const { data, error } = await sb.storage.from("receipts").createSignedUrl(path, 300);
+  if (error) return note("smsg", "Couldn't open the photo: " + error.message, true);
+  $("vimg").src = data.signedUrl; show("viewer", true);
+}
+const closeViewer = () => { show("viewer", false); $("vimg").src = ""; };
+$("vclose").onclick = closeViewer;
+$("viewer").onclick = e => { if (e.target.id === "viewer") closeViewer(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeViewer(); });
+async function uploadPhoto(b64) {
+  const blob = await (await fetch("data:image/jpeg;base64," + b64)).blob();
+  const path = session.user.id + "/" + crypto.randomUUID() + ".jpg";
+  const { error } = await sb.storage.from("receipts").upload(path, blob, { contentType: "image/jpeg" });
+  return error ? null : path;
+}
 
 // ---------- Duplicate check ----------
 const norm = v => String(v ?? "").trim().toLowerCase();
@@ -182,7 +207,7 @@ function openForm(r = {}, editing = false) {
   $("f_date").value = r.receipt_date || ""; $("f_merchant").value = r.merchant || "";
   $("f_cat").value = CATS.includes(r.category) ? r.category : "Other";
   $("f_total").value = r.total ?? ""; $("f_tax").value = r.tax ?? ""; $("f_gal").value = r.gallons ?? ""; $("f_notes").value = r.notes || "";
-  show("form", true); $("form").scrollIntoView({ behavior: "smooth" });
+  $("f_photo").value = ""; show("form", true); $("form").scrollIntoView({ behavior: "smooth" });
 }
 $("manual").onclick = e => { e.preventDefault(); openForm({ receipt_date: new Date().toISOString().slice(0, 10) }); };
 $("cancel").onclick = () => show("form", false);
@@ -190,10 +215,19 @@ $("save").onclick = async () => {
   const num = id => $(id).value === "" ? null : Number($(id).value);
   const row = { receipt_date: $("f_date").value || null, merchant: $("f_merchant").value.trim(), category: $("f_cat").value,
     total: num("f_total"), tax: num("f_tax"), gallons: num("f_gal"), notes: $("f_notes").value.trim() };
+  let newPath = null;
+  if ($("f_photo").files[0]) {
+    $("save").disabled = true; note("smsg", "Saving photo…");
+    try { newPath = await uploadPhoto((await shrink($("f_photo").files[0])).b64); } catch (e) {}
+    $("save").disabled = false;
+    if (!newPath) return note("smsg", "Couldn't save that photo. Try another, or save without it.", true);
+    row.image_path = newPath;
+  }
   const dup = findDup(row, editId);
   if (dup && !confirm("You already have a receipt from " + (dup.merchant || "this merchant") + " on " + dup.receipt_date + " for " + money(dup.total) + ".\n\nSave it again anyway?")) return;
   const { error } = editId ? await sb.from("receipts").update(row).eq("id", editId) : await sb.from("receipts").insert(row);
-  if (error) return note("smsg", "Couldn't save: " + error.message, true);
+  if (error) { if (newPath) await sb.storage.from("receipts").remove([newPath]); return note("smsg", "Couldn't save: " + error.message, true); }
+  if (newPath && editId) { const old = receipts.find(r => r.id === editId); if (old && old.image_path) await sb.storage.from("receipts").remove([old.image_path]); }
   show("form", false); note("smsg", "Saved."); load();
 };
 
@@ -216,10 +250,10 @@ $("file").onchange = async () => {
   async function worker() {
     while (next < files.length && !stop) {
       const idx = next++;
-      const item = { name: files[idx].name || ("Photo " + (idx + 1)), keep: true, r: blank(), err: "", dup: "" };
+      const item = { name: files[idx].name || ("Photo " + (idx + 1)), keep: true, r: blank(), err: "", dup: "", b64: null };
       batch[idx] = item;
       try {
-        const { b64, type } = await shrink(files[idx]);
+        const { b64, type } = await shrink(files[idx]); item.b64 = b64;
         const res = await fetch("/api/scan", { method: "POST",
           headers: { "content-type": "application/json", Authorization: "Bearer " + session.access_token },
           body: JSON.stringify({ image: b64, mediaType: type }) });
@@ -279,13 +313,21 @@ $("blist").oninput = e => {
 };
 $("bcancel").onclick = () => { if (!batch.length || confirm("Discard these scanned receipts?")) { batch = []; show("batch", false); } };
 $("bsave").onclick = async () => {
-  const rows = batch.filter(x => x.keep).map(x => ({ receipt_date: x.r.receipt_date || null, merchant: (x.r.merchant || "").trim(),
-    category: x.r.category || "Other", total: x.r.total, tax: x.r.tax, gallons: x.r.gallons, notes: x.r.notes || "" }));
-  if (!rows.length) return;
-  $("bsave").disabled = true;
+  const kept = batch.filter(x => x.keep);
+  if (!kept.length) return;
+  $("bsave").disabled = true; note("bmsg", "Saving receipts and photos…");
+  const paths = await Promise.all(kept.map(x => x.b64 ? uploadPhoto(x.b64).catch(() => null) : null));
+  const missed = kept.filter((x, i) => x.b64 && !paths[i]).length;
+  const rows = kept.map((x, i) => ({ receipt_date: x.r.receipt_date || null, merchant: (x.r.merchant || "").trim(),
+    category: x.r.category || "Other", total: x.r.total, tax: x.r.tax, gallons: x.r.gallons, notes: x.r.notes || "", image_path: paths[i] || null }));
   const { error } = await sb.from("receipts").insert(rows);
-  if (error) { $("bsave").disabled = false; return note("bmsg", "Couldn't save: " + error.message, true); }
-  batch = []; show("batch", false); note("smsg", rows.length + (rows.length === 1 ? " receipt saved." : " receipts saved.")); load();
+  if (error) {
+    const up = paths.filter(Boolean); if (up.length) await sb.storage.from("receipts").remove(up);
+    $("bsave").disabled = false; return note("bmsg", "Couldn't save: " + error.message, true);
+  }
+  batch = []; show("batch", false);
+  note("smsg", rows.length + (rows.length === 1 ? " receipt saved." : " receipts saved.") + (missed ? " " + missed + " photo(s) couldn't be stored; the details were saved." : ""), !!missed);
+  load();
 };
 function shrink(file) { // resize big phone photos so uploads are fast
   return new Promise((ok, no) => {
@@ -306,12 +348,12 @@ $("dl").onclick = () => {
   const list = filtered().slice().sort((a, b) => (a.receipt_date || "").localeCompare(b.receipt_date || ""));
   if (!list.length) return note("smsg", "Nothing to download for this selection.", true);
   const rows = list.map(r => ({ Date: r.receipt_date || "", Merchant: r.merchant || "", Category: r.category || "",
-    Gallons: r.gallons ?? "", Tax: r.tax ?? "", Total: r.total ?? "", Notes: r.notes || "" }));
+    Gallons: r.gallons ?? "", Tax: r.tax ?? "", Total: r.total ?? "", Notes: r.notes || "", "Photo saved": r.image_path ? "Yes" : "No" }));
   const by = {}; list.forEach(r => { const k = r.category || "Other"; by[k] = (by[k] || 0) + (+r.total || 0); });
   const summary = Object.entries(by).map(([Category, Total]) => ({ Category, Total: Math.round(Total * 100) / 100 }));
   summary.push({ Category: "All expenses", Total: Math.round(list.reduce((a, r) => a + (+r.total || 0), 0) * 100) / 100 });
   const wb = XLSX.utils.book_new();
-  const ws1 = XLSX.utils.json_to_sheet(rows); ws1["!cols"] = [{wch:12},{wch:26},{wch:22},{wch:9},{wch:9},{wch:10},{wch:34}];
+  const ws1 = XLSX.utils.json_to_sheet(rows); ws1["!cols"] = [{wch:12},{wch:26},{wch:22},{wch:9},{wch:9},{wch:10},{wch:34},{wch:11}];
   const ws2 = XLSX.utils.json_to_sheet(summary); ws2["!cols"] = [{wch:26},{wch:12}];
   XLSX.utils.book_append_sheet(wb, ws1, "Receipts"); XLSX.utils.book_append_sheet(wb, ws2, "By category");
   XLSX.writeFile(wb, "truck-expenses" + ($("mo").value ? "-" + $("mo").value : "") + ".xlsx");
