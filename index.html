@@ -185,6 +185,10 @@ const closeViewer = () => { show("viewer", false); $("vimg").src = ""; };
 $("vclose").onclick = closeViewer;
 $("viewer").onclick = e => { if (e.target.id === "viewer") closeViewer(); };
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeViewer(); });
+async function hashFile(f) { // exact-file fingerprint (SHA-256), computed in the browser
+  const d = await crypto.subtle.digest("SHA-256", await f.arrayBuffer());
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
 async function uploadPhoto(b64) {
   const blob = await (await fetch("data:image/jpeg;base64," + b64)).blob();
   const path = session.user.id + "/" + crypto.randomUUID() + ".jpg";
@@ -218,7 +222,7 @@ $("save").onclick = async () => {
   let newPath = null;
   if ($("f_photo").files[0]) {
     $("save").disabled = true; note("smsg", "Saving photo…");
-    try { newPath = await uploadPhoto((await shrink($("f_photo").files[0])).b64); } catch (e) {}
+    try { const pf = $("f_photo").files[0]; row.photo_hash = await hashFile(pf).catch(() => null); newPath = await uploadPhoto((await shrink(pf)).b64); } catch (e) {}
     $("save").disabled = false;
     if (!newPath) return note("smsg", "Couldn't save that photo. Try another, or save without it.", true);
     row.image_path = newPath;
@@ -244,13 +248,16 @@ $("file").onchange = async () => {
   files = files.slice(0, 20);
   batch = []; show("form", false); show("batch", true); note("bmsg", "");
   $("scanBtn").disabled = true; $("bsave").disabled = true; $("blist").innerHTML = ""; $("btitle").textContent = "Reading your receipts…";
-  let next = 0, done = 0, stop = false, limitMsg = "";
+  let next = 0, done = 0, stop = false, limitMsg = ""; const seen = new Set(), skipped = [];
   const prog = () => { $("bprog").textContent = "Read " + done + " of " + files.length + "…"; };
   prog();
   async function worker() {
     while (next < files.length && !stop) {
       const idx = next++;
-      const item = { name: files[idx].name || ("Photo " + (idx + 1)), keep: true, r: blank(), err: "", dup: "", b64: null };
+      let h = null; try { h = await hashFile(files[idx]); } catch (e) {}
+      if (h && (seen.has(h) || receipts.some(r => r.photo_hash === h))) { skipped.push(1); done++; prog(); continue; }
+      if (h) seen.add(h);
+      const item = { hash: h, name: files[idx].name || ("Photo " + (idx + 1)), keep: true, r: blank(), err: "", dup: "", b64: null };
       batch[idx] = item;
       try {
         const { b64, type } = await shrink(files[idx]); item.b64 = b64;
@@ -276,8 +283,11 @@ $("file").onchange = async () => {
     const d = findDup(it.r, null) || batch.slice(0, i).find(o => !o.err && sameKey(it.r, o.r));
     if (d) { it.keep = false; it.dup = "Looks like a duplicate of a receipt you already have. Tick the box if you want to save it anyway."; }
   });
-  $("bprog").textContent = limitMsg;
   $("scanBtn").disabled = false;
+  const msgs = []; if (limitMsg) msgs.push(limitMsg);
+  if (skipped.length) msgs.push("Skipped " + skipped.length + (skipped.length === 1 ? " photo" : " photos") + " you already scanned, so no scan was used.");
+  $("bprog").textContent = msgs.join(" ");
+  if (!batch.length) { show("batch", false); note("smsg", msgs.join(" ") || "Nothing to review.", !!limitMsg); return; }
   renderBatch();
 };
 
@@ -319,7 +329,7 @@ $("bsave").onclick = async () => {
   const paths = await Promise.all(kept.map(x => x.b64 ? uploadPhoto(x.b64).catch(() => null) : null));
   const missed = kept.filter((x, i) => x.b64 && !paths[i]).length;
   const rows = kept.map((x, i) => ({ receipt_date: x.r.receipt_date || null, merchant: (x.r.merchant || "").trim(),
-    category: x.r.category || "Other", total: x.r.total, tax: x.r.tax, gallons: x.r.gallons, notes: x.r.notes || "", image_path: paths[i] || null }));
+    category: x.r.category || "Other", total: x.r.total, tax: x.r.tax, gallons: x.r.gallons, notes: x.r.notes || "", image_path: paths[i] || null, photo_hash: x.hash || null }));
   const { error } = await sb.from("receipts").insert(rows);
   if (error) {
     const up = paths.filter(Boolean); if (up.length) await sb.storage.from("receipts").remove(up);
