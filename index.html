@@ -34,7 +34,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}
 th,td{padding:9px 8px;text-align:left;border-bottom:1px solid var(--line)}
 th{font-weight:600;color:var(--mute);font-size:14px}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .wrap{overflow-x:auto}.tot{font-family:"Barlow Condensed",sans-serif;font-size:34px;font-weight:700}
-.hide{display:none}.small{font-size:14px;color:var(--mute)}
+.item{border:1px solid var(--line);border-radius:6px;padding:12px;margin:12px 0;background:#fff}.item.off{opacity:.55}.hide{display:none}.small{font-size:14px;color:var(--mute)}
 @media(max-width:560px){.grid{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:no-preference){button{transition:filter .15s}button:hover{filter:brightness(1.08)}}
 </style>
@@ -55,10 +55,10 @@ th{font-weight:600;color:var(--mute);font-size:14px}td.n,th.n{text-align:right;f
 
 <section id="app" class="hide">
   <div class="card">
-    <button class="scan" id="scanBtn">Scan a receipt</button>
-    <input id="file" type="file" accept="image/*" class="hide">
+    <button class="scan" id="scanBtn">Scan receipts</button>
+    <input id="file" type="file" accept="image/*" multiple class="hide">
     <div id="smsg"></div>
-    <p class="small" style="margin:8px 0 0"><span id="left">&nbsp;</span> <a href="#" id="manual">Add one by hand</a></p>
+    <p class="small" style="margin:8px 0 0">Pick up to 20 photos at once. <span id="left">&nbsp;</span> <a href="#" id="manual">Add one by hand</a></p>
   </div>
 
   <div class="card hide" id="form">
@@ -75,6 +75,14 @@ th{font-weight:600;color:var(--mute);font-size:14px}td.n,th.n{text-align:right;f
     <div class="row" style="margin-top:14px"><button id="save">Save receipt</button><button id="cancel" class="ghost">Cancel</button></div>
   </div>
 
+  <div class="card hide" id="batch">
+    <h2 id="btitle">Reading…</h2>
+    <div id="bprog" class="small"></div>
+    <div id="blist"></div>
+    <div id="bmsg"></div>
+    <div class="row" style="margin-top:14px"><button id="bsave" disabled>Save</button><button id="bcancel" class="ghost">Discard all</button></div>
+  </div>
+
   <div class="card">
     <div class="row">
       <div><label for="mo">Month</label><select id="mo"></select></div>
@@ -86,7 +94,7 @@ th{font-weight:600;color:var(--mute);font-size:14px}td.n,th.n{text-align:right;f
     <div class="wrap" style="margin-top:8px"><table>
       <thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th class="n">Tax</th><th class="n">Total</th><th></th></tr></thead>
       <tbody id="rows"></tbody></table></div>
-    <p id="empty" class="small hide">No receipts here yet. Tap “Scan a receipt” to add your first.</p>
+    <p id="empty" class="small hide">No receipts here yet. Tap “Scan receipts” to add your first.</p>
   </div>
 </section>
 </main>
@@ -189,29 +197,95 @@ $("save").onclick = async () => {
   show("form", false); note("smsg", "Saved."); load();
 };
 
-// ---------- Scan ----------
+// ---------- Scan (one or many photos) ----------
+let batch = [];
+const blank = () => ({ receipt_date: null, merchant: "", category: "Other", total: null, tax: null, gallons: null, notes: "" });
+const sameKey = (a, c) => a.total != null && a.receipt_date && c.receipt_date === a.receipt_date && Number(c.total) === Number(a.total) && norm(c.merchant) === norm(a.merchant);
+
 $("scanBtn").onclick = () => $("file").click();
 $("file").onchange = async () => {
-  const f = $("file").files[0]; if (!f) return;
-  $("scanBtn").disabled = true; note("smsg", "Reading your receipt…");
-  try {
-    const { b64, type } = await shrink(f);
-    const res = await fetch("/api/scan", { method: "POST",
-      headers: { "content-type": "application/json", Authorization: "Bearer " + session.access_token },
-      body: JSON.stringify({ image: b64, mediaType: type }) });
-    const out = await res.json();
-    if (!res.ok) note("smsg", out.error || "Something went wrong.", true);
-    else {
-      if (out.remaining != null) $("left").textContent = out.remaining + " scans left this month.";
-      if (out.receipt) {
-        const d = findDup(out.receipt, null);
-        note("smsg", d ? "Heads up: this looks like a receipt you already saved (" + (d.merchant || "same merchant") + ", " + d.receipt_date + ", " + money(d.total) + "). Tap Cancel if it's the same one." : "Check the details, then save.", !!d);
-        openForm(out.receipt);
-      }
-      else note("smsg", out.error, true);
+  let files = [...$("file").files]; $("file").value = "";
+  if (!files.length) return;
+  note("smsg", files.length > 20 ? "Reading the first 20 photos. You can scan the rest next." : "");
+  files = files.slice(0, 20);
+  batch = []; show("form", false); show("batch", true); note("bmsg", "");
+  $("scanBtn").disabled = true; $("bsave").disabled = true; $("blist").innerHTML = ""; $("btitle").textContent = "Reading your receipts…";
+  let next = 0, done = 0, stop = false, limitMsg = "";
+  const prog = () => { $("bprog").textContent = "Read " + done + " of " + files.length + "…"; };
+  prog();
+  async function worker() {
+    while (next < files.length && !stop) {
+      const idx = next++;
+      const item = { name: files[idx].name || ("Photo " + (idx + 1)), keep: true, r: blank(), err: "", dup: "" };
+      batch[idx] = item;
+      try {
+        const { b64, type } = await shrink(files[idx]);
+        const res = await fetch("/api/scan", { method: "POST",
+          headers: { "content-type": "application/json", Authorization: "Bearer " + session.access_token },
+          body: JSON.stringify({ image: b64, mediaType: type }) });
+        const out = await res.json();
+        if (res.status === 429) { stop = true; limitMsg = out.error; batch[idx] = null; }
+        else if (!res.ok) item.err = out.error || "Couldn't read this one.";
+        else {
+          if (out.remaining != null) $("left").textContent = out.remaining + " scans left this month.";
+          if (out.receipt) item.r = { ...blank(), ...out.receipt }; else item.err = out.error || "Couldn't read this one.";
+        }
+      } catch (e) { item.err = "Couldn't read this photo."; }
+      done++; prog();
     }
-  } catch (e) { note("smsg", "Couldn't read that photo. Try again or add it by hand.", true); }
-  $("scanBtn").disabled = false; $("file").value = "";
+  }
+  await Promise.all([worker(), worker()]);
+  batch = batch.filter(Boolean);
+  // flag likely duplicates (already saved, or repeated within this batch) and leave them unticked
+  batch.forEach((it, i) => {
+    if (it.err) { it.keep = false; return; }
+    const d = findDup(it.r, null) || batch.slice(0, i).find(o => !o.err && sameKey(it.r, o.r));
+    if (d) { it.keep = false; it.dup = "Looks like a duplicate of a receipt you already have. Tick the box if you want to save it anyway."; }
+  });
+  $("bprog").textContent = limitMsg;
+  $("scanBtn").disabled = false;
+  renderBatch();
+};
+
+function renderBatch() {
+  const n = batch.length;
+  $("btitle").textContent = n ? "Check " + n + (n === 1 ? " receipt" : " receipts") : "Nothing to review";
+  $("blist").innerHTML = batch.map((it, i) => `<div class="item ${it.keep ? "" : "off"}">
+    <div class="row" style="align-items:center">
+      <label style="margin:0;display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" style="width:auto" data-i="${i}" data-k="keep" ${it.keep ? "checked" : ""}> Save this one</label>
+      <span class="small" style="flex:2">${esc(it.name)}</span></div>
+    ${it.err ? `<div class="msg err">${esc(it.err)} Fill it in by hand, or leave it unticked.</div>` : ""}
+    ${it.dup ? `<div class="msg err">${esc(it.dup)}</div>` : ""}
+    <div class="grid">
+      <div><label>Date</label><input type="date" data-i="${i}" data-k="receipt_date" value="${esc(it.r.receipt_date || "")}"></div>
+      <div><label>Merchant</label><input data-i="${i}" data-k="merchant" value="${esc(it.r.merchant || "")}"></div>
+      <div><label>Category</label><select data-i="${i}" data-k="category">${CATS.map(c => `<option ${c === it.r.category ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+      <div><label>Total ($)</label><input type="number" step="0.01" inputmode="decimal" data-i="${i}" data-k="total" value="${it.r.total ?? ""}"></div>
+      <div><label>Tax ($)</label><input type="number" step="0.01" inputmode="decimal" data-i="${i}" data-k="tax" value="${it.r.tax ?? ""}"></div>
+      <div><label>Gallons (fuel)</label><input type="number" step="0.001" inputmode="decimal" data-i="${i}" data-k="gallons" value="${it.r.gallons ?? ""}"></div>
+    </div></div>`).join("");
+  updateSave();
+}
+function updateSave() {
+  const c = batch.filter(x => x.keep).length;
+  $("bsave").textContent = "Save " + c + (c === 1 ? " receipt" : " receipts");
+  $("bsave").disabled = c === 0;
+}
+$("blist").oninput = e => {
+  const t = e.target, i = t.dataset.i, k = t.dataset.k; if (i == null) return;
+  const it = batch[i];
+  if (k === "keep") { it.keep = t.checked; t.closest(".item").classList.toggle("off", !t.checked); updateSave(); }
+  else it.r[k] = t.type === "number" ? (t.value === "" ? null : Number(t.value)) : (t.value || null);
+};
+$("bcancel").onclick = () => { if (!batch.length || confirm("Discard these scanned receipts?")) { batch = []; show("batch", false); } };
+$("bsave").onclick = async () => {
+  const rows = batch.filter(x => x.keep).map(x => ({ receipt_date: x.r.receipt_date || null, merchant: (x.r.merchant || "").trim(),
+    category: x.r.category || "Other", total: x.r.total, tax: x.r.tax, gallons: x.r.gallons, notes: x.r.notes || "" }));
+  if (!rows.length) return;
+  $("bsave").disabled = true;
+  const { error } = await sb.from("receipts").insert(rows);
+  if (error) { $("bsave").disabled = false; return note("bmsg", "Couldn't save: " + error.message, true); }
+  batch = []; show("batch", false); note("smsg", rows.length + (rows.length === 1 ? " receipt saved." : " receipts saved.")); load();
 };
 function shrink(file) { // resize big phone photos so uploads are fast
   return new Promise((ok, no) => {
