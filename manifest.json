@@ -2,7 +2,7 @@
   "name": "Truck Receipts",
   "short_name": "Truck Receipts",
   "description": "Snap truck expense receipts and turn them into Excel.",
-  "start_url": "/",
+  "start_url": "/app.html",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
